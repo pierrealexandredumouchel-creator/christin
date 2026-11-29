@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import re
 import socket
 import threading
@@ -17,6 +18,8 @@ from modules.duckhunt import init as duckhunt_init
 from modules.events import handle_event
 
 from modules.autofix_nick import auto_fix
+from modules import corky_vague
+from modules.permissions import is_master, is_trusted
 
 
 
@@ -33,6 +36,19 @@ CHANNELS = cfg["channels"]
 CHANNEL_PASSWORD = cfg.get("channel_password")
 XLOGIN_ACCOUNT = cfg.get("xlogin_account", NICK)
 BINDHOST = cfg.get("bindhost")
+
+# Garde anti-botnet de corky : quarantaine des clones, kickban des lignes du botnet,
+# preuves en UTC dans logs/corky/preuves/. Christine n'agit que là où elle a le @ ;
+# ailleurs elle note seulement. Sur #kodi, +l 12 le temps d'une vague.
+_ICI = os.path.dirname(os.path.abspath(__file__))
+GARDE = corky_vague.Garde(
+    {"#montreal", "#kodi"},
+    fiable=lambda nick, hostmask: is_trusted(nick, hostmask),
+    dossier=os.path.join(_ICI, "logs", "corky", "preuves"),
+    connus_fichier=os.path.join(_ICI, "logs", "corky", "connus.json"),
+    moi=NICK, maitre=lambda nick, hostmask: is_master(nick, hostmask),
+    alerte_a="alxd", limites={"#kodi": 12},
+)
 
 # Une seule réponse IA à la fois, hors du fil qui lit IRC (PING/PONG reste vivant).
 _CHRISTINE_AI_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="christine-ghostbrain")
@@ -206,7 +222,17 @@ class Jade14Bot:
 
                 if line.startswith("PING"):
                     self._pong(line)
+                    for out in GARDE.expirations(time.time()):
+                        self.send_raw(out)
                     continue
+
+                # Garde anti-botnet : lit chaque ligne et dit quoi envoyer.
+                try:
+                    for out in GARDE.ligne(line):
+                        self.send_raw(out)
+                    self._antiflood_cmd(line)
+                except Exception as e:
+                    print(f"Garde corky : {e!r}")
 
                 if " JOIN " in line:
                     self.ghostguard_join(line)
@@ -227,6 +253,16 @@ class Jade14Bot:
                         # Une ligne IRC malformée ou un bug de commande ne
                         # doit pas faire planter toute la connexion.
                         print(f"Erreur de traitement de ligne : {e}")
+
+    def _antiflood_cmd(self, line):
+        """!antiflood [on|off|etat], maîtres seulement."""
+        m = re.match(r"^:(([^!\s]+)![^\s]*)\s+PRIVMSG\s+(\S+)\s+:(!antiflood.*)$", line, re.I)
+        if not m or not is_master(m.group(2), m.group(1)):
+            return
+        rep = GARDE.commande(m.group(4))
+        if rep:
+            cible = m.group(3) if m.group(3).startswith("#") else m.group(2)
+            self.send_raw(f"PRIVMSG {cible} :{rep}")
 
     # === CONVERSATION (GhostBrain, comme Tanya, Anya et Jade) ===
 

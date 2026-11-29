@@ -7,3 +7,4 @@ jade14/duck_state.json
 .env
 jade14/.env
 venv/
+jade14/logs/corky/
